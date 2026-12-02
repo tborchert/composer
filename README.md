@@ -13,6 +13,7 @@ uv run gpx extract "song.gpx" -o work/song   # text/JSON files for analysis
 uv run gpx arrange "song.gpx" -o output/short.gpx --tracks steel,bass,drum \
     --sections 1,3,3,21 --transpose -2
 uv run python examples/arrange.py "song.gpx" # scripted arrangement with a new part
+uv run gpx history output/short.gpx           # saved versions + edits; `gpx revert FILE N`
 uv run pytest
 ```
 

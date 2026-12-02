@@ -24,7 +24,7 @@ they are modified, and unreachable ones are dropped on save.
 from __future__ import annotations
 
 import copy
-import math
+import functools
 import re
 import struct
 from collections import Counter, defaultdict
@@ -35,7 +35,7 @@ from typing import Iterable
 
 from lxml import etree
 
-from . import music
+from . import history, music
 from .container import read_gpx, write_gpx
 
 _PARSER = etree.XMLParser(strip_cdata=False, huge_tree=True, resolve_entities=False)
@@ -118,6 +118,44 @@ def parse_ranges(spec: str | int | Iterable, limit: int | None = None) -> list[i
     return out
 
 
+UNDO_LIMIT = 50
+
+
+def _describe_call(name: str, args: tuple, kwargs: dict) -> str:
+    def short(v) -> str:
+        r = repr(v)
+        return r if len(r) <= 60 else r[:57] + "..."
+
+    parts = [short(a) for a in args] + [f"{k}={short(v)}" for k, v in kwargs.items()]
+    return f"{name}({', '.join(parts)})"
+
+
+def _edit(method):
+    """Mark a Song method as an edit: it is logged, undoable, and atomic
+    (if it raises, the song is left exactly as it was)."""
+
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        if self._edit_depth:  # an edit calling another edit counts once
+            return method(self, *args, **kwargs)
+        snap = self._snapshot()
+        self._edit_depth += 1
+        try:
+            result = method(self, *args, **kwargs)
+        except BaseException:
+            self._restore(snap)
+            raise
+        finally:
+            self._edit_depth -= 1
+        desc = _describe_call(method.__name__, args, kwargs)
+        self._undo.append((desc, snap))
+        del self._undo[:-UNDO_LIMIT]
+        self.log.append(desc)
+        return result
+
+    return wrapper
+
+
 class Song:
     """A Guitar Pro 6 score loaded from a .gpx file."""
 
@@ -128,7 +166,41 @@ class Song:
         self.source = source
         self.root = etree.fromstring(files["score.gpif"], _PARSER)
         self.warnings: list[str] = []
+        self.log: list[str] = []  # edits made in this session, oldest first
+        self._undo: list[tuple[str, tuple]] = []
+        self._edit_depth = 0
+        self._saved_upto = 0
         self._reindex()
+
+    # ------------------------------------------------------------ undo
+
+    def _snapshot(self) -> tuple:
+        return self._xml_bytes(), dict(self.files), list(self.warnings)
+
+    def _restore(self, snap: tuple) -> None:
+        xml, files, warnings = snap
+        self.files = dict(files)
+        self.root = etree.fromstring(xml, _PARSER)
+        self.warnings = list(warnings)
+        self._reindex()
+
+    def undo(self, steps: int = 1) -> list[str]:
+        """Undo the last `steps` edits (up to the last 50); returns what was undone."""
+        undone = []
+        for _ in range(steps):
+            if not self._undo:
+                break
+            desc, snap = self._undo.pop()
+            self._restore(snap)
+            self.log.pop()
+            undone.append(desc)
+        self._saved_upto = min(self._saved_upto, len(self.log))
+        return undone
+
+    @property
+    def can_undo(self) -> int:
+        """How many edits can currently be undone."""
+        return len(self._undo)
 
     # ------------------------------------------------------------ loading
 
@@ -140,16 +212,29 @@ class Song:
             return cls({"score.gpif": data}, str(path))
         return cls(read_gpx(data), str(path))
 
-    def save(self, path: str | Path, compress: bool = True) -> Path:
-        """Write a .gpx file (or a bare score.gpif if path ends in .gpif)."""
+    def save(self, path: str | Path, compress: bool = True, keep_history: bool = True, message: str | None = None) -> Path:
+        """Write a .gpx file (or a bare score.gpif if path ends in .gpif).
+
+        With keep_history (the default) the previous content of `path` and
+        the newly written file are kept as numbered versions in
+        `.history/<file name>/` next to it, with the edits made since the
+        last save; see gpx_composer.history and `gpx history` / `gpx revert`.
+        """
         self._compact()
         xml = self._xml_bytes()
         self.files["score.gpif"] = xml
         path = Path(path)
+        if keep_history:
+            history.snapshot_existing(path)
         if path.suffix.lower() == ".gpif":
             path.write_bytes(xml)
         else:
             path.write_bytes(write_gpx(self.files, compress=compress))
+        if keep_history:
+            ops = self.log[self._saved_upto :]
+            default = f"saved from {Path(self.source).name}" if self.source else "saved"
+            history.record(path, message or default, ops)
+        self._saved_upto = len(self.log)
         return path
 
     def copy(self) -> "Song":
@@ -208,6 +293,7 @@ class Song:
         return self._score_field("Title")
 
     @title.setter
+    @_edit
     def title(self, value: str) -> None:
         self._set_score_field("Title", value)
 
@@ -216,6 +302,7 @@ class Song:
         return self._score_field("Artist")
 
     @artist.setter
+    @_edit
     def artist(self, value: str) -> None:
         self._set_score_field("Artist", value)
 
@@ -814,6 +901,7 @@ class Song:
 
     # ------------------------------------------------------- track editing
 
+    @_edit
     def select_tracks(self, tracks: Iterable[int | str]) -> None:
         """Keep only these tracks, in this order (1-based numbers or names)."""
         chosen = [self.track(t) for t in tracks]
@@ -823,10 +911,12 @@ class Song:
             raise ValueError("a track appears twice; use duplicate_track() to copy one")
         self._apply_track_layout([(t, t) for t in chosen])
 
+    @_edit
     def remove_tracks(self, tracks: Iterable[int | str]) -> None:
         drop = {self.track(t).index for t in tracks}
         self.select_tracks([t.index for t in self.tracks if t.index not in drop])
 
+    @_edit
     def duplicate_track(self, track: int | str, name: str | None = None, empty: bool = False) -> int:
         """Copy a track (instrument settings and, unless empty=True, its notes).
 
@@ -924,6 +1014,7 @@ class Song:
         if misc is not None:
             self.files["misc.xml"] = re.sub(rb"<PreferredTrackCount>\d+</PreferredTrackCount>", f"<PreferredTrackCount>{n}</PreferredTrackCount>".encode(), misc)
 
+    @_edit
     def rename_track(self, track: int | str, name: str, short_name: str | None = None) -> None:
         el = self._track_el(self.track(track))
         el.find("Name").text = _cdata(name)
@@ -932,6 +1023,7 @@ class Song:
 
     # --------------------------------------------------------- bar editing
 
+    @_edit
     def rearrange_bars(self, sequence: Iterable[int | None] | str, keep_repeats: bool = False) -> None:
         """Rebuild the score from a sequence of existing bar numbers.
 
@@ -993,6 +1085,7 @@ class Song:
             per = [d] * (n // d) + ([n % d] if n % d else [])
             holder.find(list_tag).text = " ".join(map(str, per or [d]))
 
+    @_edit
     def clear_bars(self, track: int | str, bars: Iterable[int] | str) -> None:
         """Remove all notes of a track in the given bars."""
         tr = self.track(track)
@@ -1005,6 +1098,7 @@ class Song:
                 slots[s] = self._add("Bar", el)
             node.text = " ".join(slots)
 
+    @_edit
     def copy_bars(self, src_bars: Iterable[int] | str, dst_bar: int, track: int | str, src_track: int | str | None = None) -> None:
         """Copy a track's content from src_bars onto consecutive bars from dst_bar.
 
@@ -1029,6 +1123,7 @@ class Song:
 
     # ------------------------------------------------------------ transpose
 
+    @_edit
     def transpose(self, semitones: int, tracks: Iterable[int | str] | None = None, bars: Iterable[int] | str | None = None, update_key: bool | None = None) -> list[str]:
         """Transpose notes. Drum tracks are never changed.
 
@@ -1116,6 +1211,7 @@ class Song:
     def _tempo_autos(self) -> list[etree._Element]:
         return [a for a in self.root.findall("MasterTrack/Automations/Automation") if _text(a, "Type") == "Tempo"]
 
+    @_edit
     def set_tempo(self, bpm: float, bar: int | None = None) -> None:
         """Set one tempo for the whole song, or add/replace a change at `bar`."""
         autos = self._tempo_autos()
@@ -1136,6 +1232,7 @@ class Song:
             etree.SubElement(a, tag).text = val
         a.tail = "\n"
 
+    @_edit
     def scale_tempo(self, factor: float) -> None:
         for a in self._tempo_autos():
             parts = _text(a, "Value").split()
@@ -1225,6 +1322,7 @@ class Song:
         tr = self.track(track)
         return _parse_beats(text, tr)
 
+    @_edit
     def set_bar(self, track: int | str, bar: int, notation: str, staff: int = 1, voice: int = 1, allow_incomplete: bool = False) -> None:
         """Replace one voice of one bar with notes written in compact notation.
 
@@ -1274,6 +1372,7 @@ class Song:
         slots[slot] = self._add("Bar", new_bar)
         node.text = " ".join(slots)
 
+    @_edit
     def set_bars(self, track: int | str, start_bar: int, notation: str, staff: int = 1, voice: int = 1) -> int:
         """Write several consecutive bars; separate bars with '|'. Returns bars written."""
         chunks = [c.strip() for c in notation.split("|")]

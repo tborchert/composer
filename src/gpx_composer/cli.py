@@ -8,6 +8,7 @@ import re
 import sys
 from pathlib import Path
 
+from . import history
 from .container import read_gpx, write_gpx
 from .song import Song, parse_ranges
 
@@ -131,7 +132,7 @@ def cmd_arrange(song: Song, args) -> None:
         song.scale_tempo(args.tempo_scale)
     if args.title:
         song.title = args.title
-    path = song.save(args.output)
+    path = song.save(args.output, message=f"gpx arrange {Path(args.file).name}")
     for w in song.warnings:
         print(f"warning: {w}", file=sys.stderr)
     print(f"wrote {path} ({song.bar_count} bars, tracks: {', '.join(t.name for t in song.tracks)})")
@@ -155,8 +156,34 @@ def cmd_pack(args) -> None:
     if "score.gpif" not in files:
         sys.exit("directory has no score.gpif")
     Song(files)  # validate that the XML parses
+    history.snapshot_existing(args.output)
     Path(args.output).write_bytes(write_gpx(files))
+    history.record(args.output, f"gpx pack {src.name}")
     print(f"packed {len(files)} files into {args.output}")
+
+
+def cmd_history(args) -> None:
+    entries = history.versions(args.file)
+    if not entries:
+        print(f"no history for {args.file} (it is recorded when the file is saved by gpx-composer)")
+        return
+    current = Path(args.file).read_bytes() if Path(args.file).exists() else None
+    current_version = None
+    for e in entries:
+        vfile = history.history_dir(args.file) / f"v{e['version']:04d}{Path(args.file).suffix}"
+        if current is not None and vfile.exists() and vfile.read_bytes() == current:
+            current_version = e["version"]
+    for e in entries:
+        here = "  <- current" if e["version"] == current_version else ""
+        print(f"v{e['version']:04d}  {e['time']}  {e['message']}{here}")
+        for op in e.get("operations", []):
+            print(f"         {op}")
+    print(f"(stored in {history.history_dir(args.file)})")
+
+
+def cmd_revert(args) -> None:
+    entry = history.revert(args.file, args.version)
+    print(f"restored v{args.version:04d} of {args.file} (recorded as v{entry['version']:04d}; `gpx history` lists all versions)")
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -219,8 +246,12 @@ def main(argv: list[str] | None = None) -> None:
     sp.add_argument("directory")
     sp.add_argument("output")
 
+    add("history", lambda a: cmd_history(a), "list saved versions of a file and the edits behind each")
+    sp = add("revert", lambda a: cmd_revert(a), "restore a saved version (the restore is itself a new version)")
+    sp.add_argument("version", type=lambda v: int(v.lstrip("vV")), help="version number, e.g. 3 or v0003")
+
     args = p.parse_args(argv)
-    if args.cmd in ("unpack", "pack"):
+    if args.cmd in ("unpack", "pack", "history", "revert"):
         args.func(args)
         return
     song = Song.load(args.file)

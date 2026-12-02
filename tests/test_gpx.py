@@ -134,3 +134,37 @@ def test_set_bar_and_duplicate(song, tmp_path):
     assert out.format_bar("Lead", 1) == ["v1: 4:G4@1/0!mf 8:A4@1/2 8:B4@1/4~ 2:~B4@1/4{vib}"]
     assert out.format_bar("Drum", 1)[0].endswith("4:snare,hh-open!ff")
     assert out.track_stats("Steel")["notes"] == song.track_stats("Steel")["notes"]
+
+
+# --------------------------------------------------------------- history
+
+
+@needs_example
+def test_undo_and_atomic_edits(song):
+    before = song.to_dict()
+    song.transpose(2)
+    song.set_tempo(100)
+    with pytest.raises(ValueError):
+        song.set_bar(1, 1, "1:C4 4:D4")  # failed edits change nothing
+    assert song.log == ["transpose(2)", "set_tempo(100)"]
+    assert song.undo(2) == ["set_tempo(100)", "transpose(2)"]
+    assert song.to_dict() == before and song.log == []
+
+
+@needs_example
+def test_versioned_saves_and_revert(song, tmp_path):
+    from gpx_composer import history
+
+    target = tmp_path / "in.gpx"  # the file the song was loaded from
+    original = target.read_bytes()
+    song.remove_tracks(["Shaker"])
+    song.save(target)
+    song.rename_track(1, "Acoustic")
+    song.save(target, message="renamed")
+    log = history.versions(target)
+    assert [e["version"] for e in log] == [0, 1, 2]
+    assert log[1]["operations"] == ["remove_tracks(['Shaker'])"]
+    assert log[2]["message"] == "renamed"
+    history.revert(target, 0)
+    assert target.read_bytes() == original
+    assert history.versions(target)[-1]["message"] == "revert to v0000"

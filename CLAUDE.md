@@ -20,6 +20,9 @@ Run everything through uv: `uv run gpx ...` or `uv run python script.py`.
   `"Steel"`, `3`.
 - Original files are never modified; always write to a new file
   (put new arrangements in `output/`).
+- **Keep history while working** (see "History and reverting" below): save
+  through `Song.save` / `gpx` commands so every version is kept, give saves a
+  meaningful `message=`, and never delete `.history/` folders.
 
 ## Answering questions about a song
 
@@ -126,10 +129,31 @@ Rules that keep files valid:
   write, so editing one bar never changes another — but don't hand-edit the
   XML ids unless you use `gpx unpack`/`gpx pack` and know the format.
 
+## History and reverting
+
+`.gpx` files are git-ignored, so the library keeps their history itself.
+
+- **Every save is a version.** `song.save(path, message="...")` (and
+  `gpx arrange`, `gpx pack`) copies the result to
+  `.history/<file name>/vNNNN.gpx` next to the file and appends to
+  `log.jsonl` there: time, message and the edits made since the last save
+  (e.g. `transpose(-2)`, `set_bar('Lead', 3, ...)`). If the file already
+  existed, its previous content is kept as `v0000` first.
+- `uv run gpx history FILE` lists versions with their edits;
+  `uv run gpx revert FILE 3` restores v0003. Reverting never deletes
+  anything: the restore is recorded as a new version, so it can be undone.
+- **Within a script**, every edit is logged in `song.log` and can be undone
+  with `song.undo(steps=1)` (last 50 edits). An edit that raises leaves the
+  song unchanged.
+- When working iteratively on an arrangement, save after each meaningful
+  step with a message describing it, so the user can go back to any step.
+  When you change something, tell the user which version it is.
+- `keep_history=False` is only for throwaway files (tests, scratch output).
+
 ## Development
 
 - `uv run pytest` runs the tests (they use the example `.gpx` in the repo root).
-- Code: `src/gpx_composer/container.py` (BCFZ/BCFS container),
+- Code: `src/gpx_composer/container.py` (BCFZ/BCFS container), `history.py` (file versions),
   `song.py` (score model, views, edits), `music.py` (pitches, durations,
   drums, chord/key guessing), `cli.py`.
 - The GPIF XML is the source of truth; unknown elements round-trip untouched.
