@@ -18,31 +18,48 @@ Run everything through uv: `uv run gpx ...` or `uv run python script.py`.
   shape names, i.e. relative to the capo.
 - Tracks can be referred to by number or by (part of) their name: `bass`,
   `"Steel"`, `3`.
-- Original files are never modified; always write to a new file
-  (put new arrangements in `output/`).
-- **Keep history while working** (see "History and reverting" below): save
-  through `Song.save` / `gpx` commands so every version is kept, give saves a
-  meaningful `message=`, and never delete `.history/` folders.
+- **Work in a session** (see below): extract the `.gpx` into a workspace
+  once, make every change there (each change is recorded and revertable),
+  and write a new `.gpx` only at the end, when the user asks for it.
+  Original `.gpx` files are never modified.
+
+## Sessions: extract → edit → build
+
+```bash
+uv run gpx extract "song.gpx" -o work/song     # start: creates the workspace
+...                                            # questions and edits, below
+uv run gpx build work/song -o output/song-arranged.gpx   # end: new .gpx
+```
+
+A workspace (`work/<name>/`, git-ignored by this repo) contains:
+
+- `summary.md` — read this first: metadata, tempo map, key, tracks with
+  ranges, numbered sections.
+- `tracks/NN-name.txt` — every bar of every track in compact notation;
+  read with line ranges/grep rather than whole.
+- `harmony.txt` (guessed chords per half bar), `stats.json` (ranges,
+  techniques, drum usage, key guess per track), `lyrics.txt`.
+- `container/` — the score's raw files; this is what edits change and what
+  `build` packs. The files above are **views regenerated after every
+  change**: never edit them by hand.
+- its own git history: **one commit per change**.
+
+If a workspace for the song already exists, continue in it (check
+`gpx log`) rather than extracting again.
 
 ## Answering questions about a song
 
-Start with `uv run gpx info FILE` (metadata, tempo map, key, tracks with
-ranges, numbered sections). Then use the narrowest command that answers:
+Every read command takes a workspace or a `.gpx` file; in a session use the
+workspace so answers reflect the current state.
 
 | Question | Command |
 |---|---|
-| what's in it / structure | `gpx info FILE`, `gpx sections FILE` |
-| what does a part play | `gpx show FILE -t bass -b 17-24` or `-s 3` (section 3) |
-| chords / progression | `gpx harmony FILE -s 3 [--per beat\|half\|bar] [-t steel,piano]` |
-| range, techniques, drum usage, key guess | `gpx stats FILE [-t drum]` |
-| lyrics | `gpx lyrics FILE` |
-| anything programmatic | `gpx json FILE -t 2 -b 1-8` or the Python API |
-
-For a deep dive, `gpx extract FILE -o work/<name>` writes `summary.md`,
-`tracks/NN-name.txt` (full compact notation per track), `harmony.txt`,
-`stats.json`, `lyrics.txt` and `song.json`. Read the per-track text files
-with ranges/grep rather than whole; `song.json` is large and meant for
-scripts or `jq`.
+| what's in it / structure | `gpx info work/song`, `gpx sections work/song` |
+| what does a part play | `gpx show work/song -t bass -b 17-24` or `-s 3` (section 3) |
+| chords / progression | `gpx harmony work/song -s 3 [--per beat\|half\|bar] [-t steel,piano]` |
+| range, techniques, drum usage, key guess | `gpx stats work/song [-t drum]` |
+| lyrics | `gpx lyrics work/song` |
+| anything programmatic | `gpx json work/song -t 2 -b 1-8`, or `Song.load("work/song")` |
 
 `harmony` is a heuristic chord guess from all sounding pitched notes; say so
 when reporting it and cross-check with `show` for anything subtle.
@@ -77,27 +94,49 @@ bar 17  4/4  [C: Chorus]  tempo=90
 - Beat extras: `[Chord]` diagram name, `"lyric"`, `!mf` dynamic
   (`ppp pp p mp mf f ff fff`, shown only when it changes).
 
-## Making arrangements
+## Making changes (always in the workspace)
 
-Quick ones from the CLI (bars/sections refer to the *original* numbering):
+Each command or `edit` block below is **one recorded step**. Give every step
+a message that says what changed musically and why ("Bass doubles the
+chorus riff an octave down"), and keep steps small enough that the user can
+go back to any of them. After a step, tell the user what changed and its
+rev; check the result with `gpx diff work/song` or `gpx show`.
+
+Bar and section numbers always refer to the workspace's *current* state
+(after earlier steps); re-check `summary.md` or `gpx sections` after
+reordering.
+
+From the CLI:
 
 ```bash
-uv run gpx arrange FILE -o output/short.gpx --tracks steel,bass,drum \
-    --sections 1,3,12,3,21 --transpose -2 --tempo 92 --title "Short version"
+uv run gpx edit work/song -m "Short form: intro, chorus x2, outro" -s 1,3,3,21
+uv run gpx edit work/song -m "Steel, bass and drums only" --tracks steel,bass,drum
+uv run gpx edit work/song -m "Down a tone for the singer" --transpose -2   # also --tempo, --tempo-scale, --title
+uv run gpx set  work/song -t Lead -b 1 -m "Lead intro phrase" "4:D5 8:C5 8:Bb4~ 2:~Bb4 | 1:G4{lr}"
 ```
 
-Anything more: write a Python script (see `examples/arrange.py`):
+From Python (see `examples/arrange.py`) — everything inside one `edit`
+block is one step; if the block raises, nothing is recorded:
 
 ```python
-from gpx_composer import Song
-song = Song.load("song.gpx")
+from gpx_composer import Workspace
+ws = Workspace("work/song")
+with ws.edit("Add a lead track with an intro melody") as song:
+    lead = song.duplicate_track("Steel", "Lead", empty=True)  # returns its track number
+    song.set_bars(lead, 1, "4:G4 8:A4 8:B4~ 2:~B4{vib} | 1:G4")
+print(ws.last_rev, song.warnings)
+```
+
+Editing API on `song` (inside `ws.edit`):
+
+```python
 song.sections()                       # [{'section':1,'start':1,'end':8,'text':'A: Intro',...}]
 song.select_tracks(["Steel", "Bass", "Drum"])   # keep + reorder
 song.remove_tracks(["Shaker"])
 song.rearrange_bars(song.section_bars(1, 2, 3, 3) + [None])  # None = empty bar
 song.rearrange_bars("1-8,17-24,17-24")           # or a range string
 song.transpose(-2, tracks=None, bars=None)       # drums untouched; returns warnings
-lead = song.duplicate_track("Steel", "Lead", empty=True)  # returns its track number
+song.duplicate_track("Steel", "Lead", empty=True)
 song.set_bar("Lead", 1, "4:G4 8:A4 8:B4~ 2:~B4{vib}")      # voice 1, staff 1
 song.set_bar("Piano", 3, "1:C3,G3", staff=2)
 song.set_bars("Drum", 5, "8:kick,hh 8:hh 8:snare,hh 8:hh 2:r | 1:crash,kick")
@@ -105,8 +144,7 @@ song.copy_bars("17-24", dst_bar=33, track="Bass")         # or src_track=...
 song.clear_bars("Distortion", "1-16")
 song.set_tempo(100); song.set_tempo(110, bar=33); song.scale_tempo(0.9)
 song.rename_track(1, "Acoustic"); song.title = "My version"
-song.save("output/my-version.gpx")
-print(song.warnings)
+song.undo()                           # take back the last call within this block
 ```
 
 Reading API: `song.tracks`, `song.track(ref)`, `song.bar_count`,
@@ -123,37 +161,41 @@ Rules that keep files valid:
 - New notes need an existing track of the right kind; to add an instrument,
   `duplicate_track(..., empty=True)` a similar one (sound settings are
   copied) and write into it.
-- After building an arrangement, verify it: reload the saved file and run
-  `gpx info` / `gpx show` on it.
 - Guitar Pro shares identical bars/beats/notes by id. The library copies on
-  write, so editing one bar never changes another — but don't hand-edit the
-  XML ids unless you use `gpx unpack`/`gpx pack` and know the format.
+  write, so editing one bar never changes another. Hand-editing
+  `container/score.gpif` is a last resort; record it with
+  `gpx commit work/song -m MESSAGE` (it is validated and views regenerated).
 
 ## History and reverting
 
-`.gpx` files are git-ignored, so the library keeps their history itself.
+```bash
+uv run gpx log work/song [-v]        # steps, newest first (-v: operations + warnings)
+uv run gpx diff work/song [REV [REV]] # what changed, as diffs of the readable views
+uv run gpx undo work/song [N]        # back N steps
+uv run gpx revert work/song REV      # back to the state at any step from the log
+```
 
-- **Every save is a version.** `song.save(path, message="...")` (and
-  `gpx arrange`, `gpx pack`) copies the result to
-  `.history/<file name>/vNNNN.gpx` next to the file and appends to
-  `log.jsonl` there: time, message and the edits made since the last save
-  (e.g. `transpose(-2)`, `set_bar('Lead', 3, ...)`). If the file already
-  existed, its previous content is kept as `v0000` first.
-- `uv run gpx history FILE` lists versions with their edits;
-  `uv run gpx revert FILE 3` restores v0003. Reverting never deletes
-  anything: the restore is recorded as a new version, so it can be undone.
-- **Within a script**, every edit is logged in `song.log` and can be undone
-  with `song.undo(steps=1)` (last 50 edits). An edit that raises leaves the
-  song unchanged.
-- When working iteratively on an arrangement, save after each meaningful
-  step with a message describing it, so the user can go back to any step.
-  When you change something, tell the user which version it is.
-- `keep_history=False` is only for throwaway files (tests, scratch output).
+- History is never rewritten: `undo` and `revert` restore an earlier state
+  and record that as a new step, so they can themselves be undone, and every
+  state of the session stays reachable. Don't use other git commands
+  (reset, rebase, amend) in a workspace.
+- `gpx revert work/song HEAD` discards uncommitted hand edits.
+- When the user asks to go back, show `gpx log` and confirm which step they
+  mean if it's ambiguous.
+
+## Ending a session
+
+Only when the user asks for the result: `uv run gpx build work/song -o
+output/<name>.gpx`. It refuses to overwrite an existing file (`--force`
+only if the user explicitly wants that). Verify with `gpx info` on the new
+file and tell the user its path and the rev it was built from. The
+workspace stays, so the session can be continued and built again later.
 
 ## Development
 
 - `uv run pytest` runs the tests (they use the example `.gpx` in the repo root).
-- Code: `src/gpx_composer/container.py` (BCFZ/BCFS container), `history.py` (file versions),
-  `song.py` (score model, views, edits), `music.py` (pitches, durations,
-  drums, chord/key guessing), `cli.py`.
+- Code: `src/gpx_composer/container.py` (BCFZ/BCFS container),
+  `song.py` (score model, views, edits, in-memory undo), `workspace.py`
+  (sessions: extracted copy, views, git history, build), `music.py`
+  (pitches, durations, drums, chord/key guessing), `cli.py`.
 - The GPIF XML is the source of truth; unknown elements round-trip untouched.

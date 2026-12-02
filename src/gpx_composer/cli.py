@@ -4,13 +4,11 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import sys
 from pathlib import Path
 
-from . import history
-from .container import read_gpx, write_gpx
 from .song import Song, parse_ranges
+from .workspace import Workspace, WorkspaceError
 
 
 def _bars(song: Song, args) -> list[int] | None:
@@ -25,10 +23,6 @@ def _tracks(song: Song, spec: str | None) -> list | None:
     if not spec:
         return None
     return [song.track(p.strip()).index for p in spec.split(",") if p.strip()]
-
-
-def _slug(text: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-") or "track"
 
 
 def _json(obj) -> str:
@@ -89,101 +83,91 @@ def cmd_json(song: Song, args) -> None:
         print(out)
 
 
-def cmd_extract(song: Song, args) -> None:
-    out = Path(args.output or Path(args.file).stem)
-    (out / "tracks").mkdir(parents=True, exist_ok=True)
-    (out / "summary.md").write_text(song.summary() + "\n")
-    written = ["summary.md"]
-    for tr in song.tracks:
-        name = f"tracks/{tr.index:02d}-{_slug(tr.name)}.txt"
-        (out / name).write_text(song.format_track(tr) + "\n")
-        written.append(name)
-    lines = []
-    sec_starts = {s["start"]: s for s in song.sections()}
-    for row in song.harmony(per="half"):
-        if row["bar"] in sec_starts:
-            s = sec_starts[row["bar"]]
-            lines.append(f"-- S{s['section']} {s['text'] or s['letter']}")
-        lines.append(f"bar {row['bar']:>3}: " + " | ".join(row["chords"]))
-    (out / "harmony.txt").write_text("# Guessed chords per half bar (all pitched tracks, sounding pitch)\n" + "\n".join(lines) + "\n")
-    written.append("harmony.txt")
-    (out / "stats.json").write_text(_json([song.track_stats(t) for t in song.tracks]) + "\n")
-    written.append("stats.json")
-    lyrics = "\n\n".join(f"# {t.name}\n{song.lyrics(t.index)}" for t in song.tracks if song.lyrics(t.index))
-    if lyrics:
-        (out / "lyrics.txt").write_text(lyrics + "\n")
-        written.append("lyrics.txt")
-    (out / "song.json").write_text(json.dumps(song.to_dict(), ensure_ascii=False, separators=(",", ":"), default=str) + "\n")
-    written.append("song.json")
-    print(f"extracted to {out}/: " + ", ".join(written))
+def cmd_extract(args) -> None:
+    ws = Workspace.create(args.file, args.output)
+    print(f"workspace {ws.path}/ created from {Path(args.file).name} (history: `gpx log {ws.path}`)")
+    print(f"read {ws.path}/summary.md first; tracks are in {ws.path}/tracks/")
 
 
-def cmd_arrange(song: Song, args) -> None:
-    bars = _bars(song, args)
-    if args.tracks:
-        song.select_tracks(_tracks(song, args.tracks))
-    if bars:
-        song.rearrange_bars(bars, keep_repeats=args.keep_repeats)
-    if args.transpose:
-        song.transpose(args.transpose)
-    if args.tempo:
-        song.set_tempo(args.tempo)
-    if args.tempo_scale:
-        song.scale_tempo(args.tempo_scale)
-    if args.title:
-        song.title = args.title
-    path = song.save(args.output, message=f"gpx arrange {Path(args.file).name}")
-    for w in song.warnings:
-        print(f"warning: {w}", file=sys.stderr)
-    print(f"wrote {path} ({song.bar_count} bars, tracks: {', '.join(t.name for t in song.tracks)})")
+def _edit_args(sp) -> None:
+    sp.add_argument("--tracks", help="tracks to keep, in the new order (numbers or names)")
+    g = sp.add_mutually_exclusive_group()
+    g.add_argument("-b", "--bars", help="new bar order from current bar numbers, e.g. 1-8,17-24,17-24")
+    g.add_argument("-s", "--sections", help="new order from current section numbers, e.g. 1,2,3,3")
+    sp.add_argument("--transpose", type=int, help="semitones (drums untouched)")
+    sp.add_argument("--tempo", type=float, help="set one tempo (bpm) for the whole song")
+    sp.add_argument("--tempo-scale", type=float, help="multiply all tempos, e.g. 0.8")
+    sp.add_argument("--title")
+    sp.add_argument("--keep-repeats", action="store_true", help="keep repeat signs/endings/jumps when reordering bars")
 
 
-def cmd_unpack(args) -> None:
-    files = read_gpx(Path(args.file).read_bytes())
-    out = Path(args.output)
-    out.mkdir(parents=True, exist_ok=True)
-    for name, data in files.items():
-        (out / name).write_bytes(data)
-    (out / ".order").write_text("\n".join(files) + "\n")
-    print(f"unpacked {len(files)} files to {out}/: {', '.join(files)}")
+def _report(rev: str | None, ws: Workspace, song: Song | None = None) -> None:
+    if song is not None:
+        for w in song.warnings:
+            print(f"warning: {w}", file=sys.stderr)
+    print(f"recorded {rev} in {ws.path}" if rev else "nothing changed")
 
 
-def cmd_pack(args) -> None:
-    src = Path(args.directory)
-    order_file = src / ".order"
-    names = order_file.read_text().split() if order_file.exists() else sorted(p.name for p in src.iterdir() if p.is_file() and not p.name.startswith("."))
-    files = {name: (src / name).read_bytes() for name in names}
-    if "score.gpif" not in files:
-        sys.exit("directory has no score.gpif")
-    Song(files)  # validate that the XML parses
-    history.snapshot_existing(args.output)
-    Path(args.output).write_bytes(write_gpx(files))
-    history.record(args.output, f"gpx pack {src.name}")
-    print(f"packed {len(files)} files into {args.output}")
+def cmd_edit(args) -> None:
+    ws = Workspace(args.workspace)
+    with ws.edit(args.message) as song:
+        bars = _bars(song, args)
+        if args.tracks:
+            song.select_tracks(_tracks(song, args.tracks))
+        if bars:
+            song.rearrange_bars(bars, keep_repeats=args.keep_repeats)
+        if args.transpose:
+            song.transpose(args.transpose)
+        if args.tempo:
+            song.set_tempo(args.tempo)
+        if args.tempo_scale:
+            song.scale_tempo(args.tempo_scale)
+        if args.title:
+            song.title = args.title
+    _report(ws.last_rev, ws, song)
 
 
-def cmd_history(args) -> None:
-    entries = history.versions(args.file)
-    if not entries:
-        print(f"no history for {args.file} (it is recorded when the file is saved by gpx-composer)")
-        return
-    current = Path(args.file).read_bytes() if Path(args.file).exists() else None
-    current_version = None
-    for e in entries:
-        vfile = history.history_dir(args.file) / f"v{e['version']:04d}{Path(args.file).suffix}"
-        if current is not None and vfile.exists() and vfile.read_bytes() == current:
-            current_version = e["version"]
-    for e in entries:
-        here = "  <- current" if e["version"] == current_version else ""
-        print(f"v{e['version']:04d}  {e['time']}  {e['message']}{here}")
-        for op in e.get("operations", []):
-            print(f"         {op}")
-    print(f"(stored in {history.history_dir(args.file)})")
+def cmd_set(args) -> None:
+    ws = Workspace(args.workspace)
+    message = args.message or f"Set {args.track} bar {args.bar}"
+    with ws.edit(message) as song:
+        song.set_bars(args.track, args.bar, args.notation, staff=args.staff, voice=args.voice)
+    _report(ws.last_rev, ws, song)
+
+
+def cmd_log(args) -> None:
+    ws = Workspace(args.workspace)
+    for e in ws.log():
+        print(f"{e['rev']}  {e['date']}  {e['message']}")
+        if args.verbose and e["details"]:
+            for line in e["details"].splitlines():
+                print(f"           {line}")
+
+
+def cmd_diff(args) -> None:
+    print(Workspace(args.workspace).diff(args.rev, args.to, raw=args.raw))
+
+
+def cmd_undo(args) -> None:
+    ws = Workspace(args.workspace)
+    _report(ws.undo(args.steps), ws)
 
 
 def cmd_revert(args) -> None:
-    entry = history.revert(args.file, args.version)
-    print(f"restored v{args.version:04d} of {args.file} (recorded as v{entry['version']:04d}; `gpx history` lists all versions)")
+    ws = Workspace(args.workspace)
+    _report(ws.revert(args.rev), ws)
+
+
+def cmd_commit(args) -> None:
+    ws = Workspace(args.workspace)
+    _report(ws.commit_manual(args.message), ws)
+
+
+def cmd_build(args) -> None:
+    ws = Workspace(args.workspace)
+    out = ws.build(args.output, force=args.force)
+    head = ws.log()[0]
+    print(f"wrote {out} from {ws.path} at {head['rev']} ({head['message']})")
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -193,7 +177,7 @@ def main(argv: list[str] | None = None) -> None:
     def add(name: str, func, help: str, file: bool = True) -> argparse.ArgumentParser:
         sp = sub.add_parser(name, help=help, description=help)
         if file:
-            sp.add_argument("file", help=".gpx file")
+            sp.add_argument("file", help=".gpx file or workspace directory")
         sp.set_defaults(func=func)
         return sp
 
@@ -227,36 +211,52 @@ def main(argv: list[str] | None = None) -> None:
     bar_opts(sp)
     sp.add_argument("-o", "--output")
 
-    sp = add("extract", cmd_extract, "write summary.md, tracks/*.txt, harmony.txt, stats.json, lyrics.txt, song.json")
-    sp.add_argument("-o", "--output", help="output directory (default: file name)")
+    def ws_cmd(name: str, func, help: str) -> argparse.ArgumentParser:
+        sp = add(name, lambda a: func(a), help, file=False)
+        sp.add_argument("workspace", help="workspace directory (from `gpx extract`)")
+        sp.set_defaults(workspace_cmd=True)
+        return sp
 
-    sp = add("arrange", cmd_arrange, "write a new .gpx with selected tracks/bars, transposed, retimed")
+    sp = add("extract", lambda a: cmd_extract(a), "start a session: create a workspace (raw score + readable views + history)")
+    sp.set_defaults(workspace_cmd=True)
+    sp.add_argument("-o", "--output", help="workspace directory (default: work/<file name>)")
+
+    sp = ws_cmd("edit", cmd_edit, "change tracks, bar order, key or tempo; recorded as one step")
+    sp.add_argument("-m", "--message", required=True, help="what this change is, for the history")
+    _edit_args(sp)
+
+    sp = ws_cmd("set", cmd_set, "write notes into bars (compact notation, bars separated by |); one step")
+    sp.add_argument("-t", "--track", required=True)
+    sp.add_argument("-b", "--bar", type=int, required=True, help="first bar to write")
+    sp.add_argument("--staff", type=int, default=1)
+    sp.add_argument("--voice", type=int, default=1)
+    sp.add_argument("-m", "--message")
+    sp.add_argument("notation")
+
+    sp = ws_cmd("log", cmd_log, "list the recorded steps of a session, newest first")
+    sp.add_argument("-v", "--verbose", action="store_true", help="show the operations behind each step")
+    sp = ws_cmd("diff", cmd_diff, "show what changed (readable views) between two steps")
+    sp.add_argument("rev", nargs="?", default="HEAD~1", help="from (default: the step before the last)")
+    sp.add_argument("to", nargs="?", default="HEAD", help="to (default: current)")
+    sp.add_argument("--raw", action="store_true", help="also diff the raw score files")
+    sp = ws_cmd("undo", cmd_undo, "go back N steps (recorded as a new step, so it can be undone)")
+    sp.add_argument("steps", nargs="?", type=int, default=1)
+    sp = ws_cmd("revert", cmd_revert, "restore the state of any step from `gpx log` (recorded as a new step)")
+    sp.add_argument("rev")
+    sp = ws_cmd("commit", cmd_commit, "record hand edits made to container/ files as a step")
+    sp.add_argument("-m", "--message", required=True)
+    sp = ws_cmd("build", cmd_build, "end a session: write the current state as a new .gpx")
     sp.add_argument("-o", "--output", required=True)
-    sp.add_argument("--tracks", help="tracks to keep, in the new order (numbers or names)")
-    bar_opts(sp)
-    sp.add_argument("--transpose", type=int, help="semitones (drums untouched)")
-    sp.add_argument("--tempo", type=float, help="set one tempo (bpm) for the whole song")
-    sp.add_argument("--tempo-scale", type=float, help="multiply all tempos, e.g. 0.8")
-    sp.add_argument("--title")
-    sp.add_argument("--keep-repeats", action="store_true", help="keep repeat signs/endings/jumps when reordering bars")
-
-    sp = add("unpack", lambda a: cmd_unpack(a), "dump the raw container files (score.gpif XML etc.)")
-    sp.add_argument("output", help="directory")
-    sp = add("pack", lambda a: cmd_pack(a), "build a .gpx from an unpacked directory", file=False)
-    sp.add_argument("directory")
-    sp.add_argument("output")
-
-    add("history", lambda a: cmd_history(a), "list saved versions of a file and the edits behind each")
-    sp = add("revert", lambda a: cmd_revert(a), "restore a saved version (the restore is itself a new version)")
-    sp.add_argument("version", type=lambda v: int(v.lstrip("vV")), help="version number, e.g. 3 or v0003")
+    sp.add_argument("--force", action="store_true", help="overwrite an existing file")
 
     args = p.parse_args(argv)
-    if args.cmd in ("unpack", "pack", "history", "revert"):
-        args.func(args)
-        return
-    song = Song.load(args.file)
     try:
-        args.func(song, args)
+        if getattr(args, "workspace_cmd", False):
+            args.func(args)
+        else:
+            args.func(Song.load(args.file), args)
+    except (WorkspaceError, ValueError, KeyError, IndexError) as e:
+        sys.exit(f"error: {e}")
     except BrokenPipeError:
         pass
 

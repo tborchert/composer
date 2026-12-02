@@ -152,19 +152,32 @@ def test_undo_and_atomic_edits(song):
 
 
 @needs_example
-def test_versioned_saves_and_revert(song, tmp_path):
-    from gpx_composer import history
+def test_workspace_session(tmp_path):
+    from gpx_composer import Workspace, WorkspaceError
 
-    target = tmp_path / "in.gpx"  # the file the song was loaded from
-    original = target.read_bytes()
-    song.remove_tracks(["Shaker"])
-    song.save(target)
-    song.rename_track(1, "Acoustic")
-    song.save(target, message="renamed")
-    log = history.versions(target)
-    assert [e["version"] for e in log] == [0, 1, 2]
-    assert log[1]["operations"] == ["remove_tracks(['Shaker'])"]
-    assert log[2]["message"] == "renamed"
-    history.revert(target, 0)
-    assert target.read_bytes() == original
-    assert history.versions(target)[-1]["message"] == "revert to v0000"
+    ws = Workspace.create(EXAMPLE, tmp_path / "ws")
+    assert (tmp_path / "ws" / "tracks" / "03-bass.txt").exists()
+    start = ws.log()[0]["rev"]
+    with ws.edit("Remove shaker") as song:
+        song.remove_tracks(["Shaker"])
+    with ws.edit("Down a tone") as song:
+        song.transpose(-2)
+    with pytest.raises(ValueError):
+        with ws.edit("Broken bar") as song:
+            song.set_bar(1, 1, "1:C4 4:D4")
+    log = ws.log()
+    assert [e["message"] for e in log[:2]] == ["Down a tone", "Remove shaker"]
+    assert "remove_tracks(['Shaker'])" in log[1]["details"]
+    assert "+- Key signature: Bb major" in ws.diff()
+    assert len(Song.load(ws.path).tracks) == 5
+    ws.undo()  # back to before the transpose, as a new step
+    assert Song.load(ws.path).key_signature()[0] == 0
+    ws.revert(start)
+    assert len(Song.load(ws.path).tracks) == 6
+    assert [e["message"] for e in ws.log()][:2] == [f"Revert to {start} (Extract {EXAMPLE.name})", "Undo 1 change(s)"]
+    out = ws.build(tmp_path / "final.gpx")
+    assert Song.load(out).to_dict() == Song.load(EXAMPLE).to_dict()
+    with pytest.raises(WorkspaceError):
+        ws.build(out)  # never overwrites without force
+    with pytest.raises(WorkspaceError):
+        Workspace.create(EXAMPLE, ws.path)  # never clobbers a workspace

@@ -4,16 +4,23 @@ Read, analyse, rearrange and write **Guitar Pro 6 `.gpx`** files from the
 command line or Python — built to be driven by Claude Code (see
 [CLAUDE.md](CLAUDE.md) for the full reference).
 
+Work happens in a **session**: the `.gpx` is extracted once into a workspace
+(raw score + readable text views + its own git history), every change is
+recorded as a revertable step, and a new `.gpx` is written only at the end.
+
 ```bash
 uv sync
-uv run gpx info  "song.gpx"                  # overview, tracks, numbered sections
-uv run gpx show  "song.gpx" -t bass -s 3     # a part in compact text notation
-uv run gpx harmony "song.gpx" -s 3           # guessed chord progression
-uv run gpx extract "song.gpx" -o work/song   # text/JSON files for analysis
-uv run gpx arrange "song.gpx" -o output/short.gpx --tracks steel,bass,drum \
-    --sections 1,3,3,21 --transpose -2
-uv run python examples/arrange.py "song.gpx" # scripted arrangement with a new part
-uv run gpx history output/short.gpx           # saved versions + edits; `gpx revert FILE N`
+uv run gpx extract "song.gpx" -o work/song         # start a session
+uv run gpx info work/song                          # overview, tracks, numbered sections
+uv run gpx show work/song -t bass -s 3             # a part in compact text notation
+uv run gpx harmony work/song -s 3                  # guessed chord progression
+uv run gpx edit work/song -m "Short form" -s 1,3,3,21    # one recorded step
+uv run gpx edit work/song -m "Down a tone" --transpose -2
+uv run python examples/arrange.py work/song        # scripted step: a new lead part
+uv run gpx log work/song                           # the steps so far
+uv run gpx diff work/song                          # what the last step changed
+uv run gpx undo work/song                          # or: gpx revert work/song REV
+uv run gpx build work/song -o output/short.gpx     # end: write the new .gpx
 uv run pytest
 ```
 

@@ -35,7 +35,7 @@ from typing import Iterable
 
 from lxml import etree
 
-from . import history, music
+from . import music
 from .container import read_gpx, write_gpx
 
 _PARSER = etree.XMLParser(strip_cdata=False, huge_tree=True, resolve_entities=False)
@@ -206,35 +206,31 @@ class Song:
 
     @classmethod
     def load(cls, path: str | Path) -> "Song":
+        """Load a .gpx file, a bare score.gpif, or a workspace directory."""
         path = Path(path)
+        if path.is_dir():
+            from .workspace import Workspace
+
+            return Workspace(path).song()
         data = path.read_bytes()
         if data.lstrip()[:5] == b"<?xml" or data.lstrip()[:5] == b"<GPIF":
             return cls({"score.gpif": data}, str(path))
         return cls(read_gpx(data), str(path))
 
-    def save(self, path: str | Path, compress: bool = True, keep_history: bool = True, message: str | None = None) -> Path:
+    def save(self, path: str | Path, compress: bool = True) -> Path:
         """Write a .gpx file (or a bare score.gpif if path ends in .gpif).
 
-        With keep_history (the default) the previous content of `path` and
-        the newly written file are kept as numbered versions in
-        `.history/<file name>/` next to it, with the edits made since the
-        last save; see gpx_composer.history and `gpx history` / `gpx revert`.
+        In a working session, edit a Workspace instead and build the .gpx
+        once at the end (see gpx_composer.workspace).
         """
         self._compact()
         xml = self._xml_bytes()
         self.files["score.gpif"] = xml
         path = Path(path)
-        if keep_history:
-            history.snapshot_existing(path)
         if path.suffix.lower() == ".gpif":
             path.write_bytes(xml)
         else:
             path.write_bytes(write_gpx(self.files, compress=compress))
-        if keep_history:
-            ops = self.log[self._saved_upto :]
-            default = f"saved from {Path(self.source).name}" if self.source else "saved"
-            history.record(path, message or default, ops)
-        self._saved_upto = len(self.log)
         return path
 
     def copy(self) -> "Song":
@@ -930,6 +926,9 @@ class Song:
         new_el.find("Name").text = _cdata(name)
         if new_el.find("ShortName") is not None:
             new_el.find("ShortName").text = _cdata(name[:12])
+        if empty:
+            for text in new_el.findall("Lyrics/Line/Text"):
+                text.text = _cdata("")
         src_el.addnext(new_el)
         new_track = Track(**{**src.__dict__, "id": new_el.get("id"), "name": name})
         layout = [(t, t) for t in self.tracks]

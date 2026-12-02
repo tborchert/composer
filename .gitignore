@@ -16,4 +16,3 @@ output/*
 
 # Guitar Pro files (copyrighted songs stay local)
 *.gpx
-.history/
