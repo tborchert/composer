@@ -1,0 +1,18 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# Working files
+work/
+output/*
+!output/.gitkeep
+
+# Guitar Pro files (copyrighted songs stay local)
+*.gpx
