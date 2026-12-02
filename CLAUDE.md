@@ -47,6 +47,29 @@ A workspace (`work/<name>/`, git-ignored by this repo) contains:
 If a workspace for the song already exists, continue in it (check
 `gpx log`) rather than extracting again.
 
+## Viewing and playing the score
+
+`uv run gpx serve [work/song] [--port 8765] [--open]` serves a local web page
+(http://127.0.0.1:8765/) that renders the score (notation/tab) and plays it,
+using alphaTab loaded from the jsDelivr CDN (needs internet). Without a path
+it serves the most recently changed workspace in `work/`; it also accepts a
+plain `.gpx` file.
+
+- It shows the workspace's **current state, built in memory**: no `.gpx`
+  is written. It refreshes by itself within ~2 s of each recorded step (or
+  when playback stops, if it is playing).
+- The sidebar has track show/hide, mute and solo, and the session history:
+  clicking a step shows the score as of that step (read-only), "Back to
+  current" returns to live.
+- Player: play/pause (space), stop, seek, loop, metronome, count-in, speed,
+  score/tab view, page/horizontal layout, zoom.
+- In the Claude desktop app, start it in the preview pane with the
+  `score-viewer` configuration in `.claude/launch.json` (serves the latest
+  workspace). Offer it when a session starts, and suggest it after changes
+  the user will want to hear.
+- The server reads the page at start-up: restart it after changing
+  `web/index.html`.
+
 ## Answering questions about a song
 
 Every read command takes a workspace or a `.gpx` file; in a session use the
@@ -197,5 +220,6 @@ workspace stays, so the session can be continued and built again later.
 - Code: `src/gpx_composer/container.py` (BCFZ/BCFS container),
   `song.py` (score model, views, edits, in-memory undo), `workspace.py`
   (sessions: extracted copy, views, git history, build), `music.py`
-  (pitches, durations, drums, chord/key guessing), `cli.py`.
+  (pitches, durations, drums, chord/key guessing), `cli.py`,
+  `server.py` + `web/index.html` (viewer/player).
 - The GPIF XML is the source of truth; unknown elements round-trip untouched.

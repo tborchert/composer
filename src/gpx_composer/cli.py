@@ -163,6 +163,12 @@ def cmd_commit(args) -> None:
     _report(ws.commit_manual(args.message), ws)
 
 
+def cmd_serve(args) -> None:
+    from .server import serve
+
+    serve(args.target, port=args.port, open_browser=args.open)
+
+
 def cmd_build(args) -> None:
     ws = Workspace(args.workspace)
     out = ws.build(args.output, force=args.force)
@@ -245,6 +251,12 @@ def main(argv: list[str] | None = None) -> None:
     sp.add_argument("rev")
     sp = ws_cmd("commit", cmd_commit, "record hand edits made to container/ files as a step")
     sp.add_argument("-m", "--message", required=True)
+    sp = add("serve", lambda a: cmd_serve(a), "open a web page that shows and plays the score (live-updates as steps are recorded)", file=False)
+    sp.set_defaults(workspace_cmd=True)
+    sp.add_argument("target", nargs="?", help="workspace or .gpx file (default: most recently changed workspace in work/)")
+    sp.add_argument("-p", "--port", type=int, default=8765)
+    sp.add_argument("--open", action="store_true", help="open it in the default browser")
+
     sp = ws_cmd("build", cmd_build, "end a session: write the current state as a new .gpx")
     sp.add_argument("-o", "--output", required=True)
     sp.add_argument("--force", action="store_true", help="overwrite an existing file")

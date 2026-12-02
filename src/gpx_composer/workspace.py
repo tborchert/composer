@@ -102,6 +102,28 @@ class Workspace:
             raise WorkspaceError(f"git {' '.join(args)} failed: {proc.stderr.strip() or proc.stdout.strip()}")
         return proc.stdout
 
+    def _git_bytes(self, *args: str) -> bytes:
+        proc = subprocess.run(["git", "-C", str(self.path), *args], capture_output=True)
+        if proc.returncode:
+            raise WorkspaceError(f"git {' '.join(args)} failed: {proc.stderr.decode(errors='replace').strip()}")
+        return proc.stdout
+
+    def resolve(self, rev: str = "HEAD") -> str:
+        """Short commit id for a rev (raises WorkspaceError if unknown)."""
+        out = self._git("rev-parse", "--short", "--verify", "--quiet", f"{rev}^{{commit}}", check=False).strip()
+        if not out:
+            raise WorkspaceError(f"unknown step {rev!r}; see `gpx log {self.path}`")
+        return out
+
+    def container_files(self, rev: str | None = None) -> dict[str, bytes]:
+        """The score's raw files: current working state, or as of `rev`."""
+        if rev is None:
+            names = self.manifest.get("files") or [p.name for p in (self.path / CONTAINER).iterdir()]
+            return {n: (self.path / CONTAINER / n).read_bytes() for n in names if (self.path / CONTAINER / n).exists()}
+        rev = self.resolve(rev)
+        manifest = json.loads(self._git_bytes("show", f"{rev}:{MANIFEST}"))
+        return {n: self._git_bytes("show", f"{rev}:{CONTAINER}/{n}") for n in manifest["files"]}
+
     # ------------------------------------------------------------ create
 
     @classmethod
@@ -138,9 +160,7 @@ class Workspace:
 
     def song(self) -> Song:
         """Load the current state as a Song (changes are not saved until commit)."""
-        names = self.manifest.get("files") or [p.name for p in (self.path / CONTAINER).iterdir()]
-        files = {n: (self.path / CONTAINER / n).read_bytes() for n in names if (self.path / CONTAINER / n).exists()}
-        return Song(files, source=str(self.path))
+        return Song(self.container_files(), source=str(self.path))
 
     def log(self) -> list[dict]:
         """Commits, newest first: rev, date, message, details."""

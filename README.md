@@ -11,6 +11,7 @@ recorded as a revertable step, and a new `.gpx` is written only at the end.
 ```bash
 uv sync
 uv run gpx extract "song.gpx" -o work/song         # start a session
+uv run gpx serve work/song --open                  # view + play it in the browser (live-updates)
 uv run gpx info work/song                          # overview, tracks, numbered sections
 uv run gpx show work/song -t bass -s 3             # a part in compact text notation
 uv run gpx harmony work/song -s 3                  # guessed chord progression
@@ -29,6 +30,9 @@ instruments (tuning, capo, string/fret), keyboards (two staves), drum kit and
 other percussion, durations/tuplets/ties, sections, tempo changes, lyrics and
 chord diagrams. Anything it doesn't model is kept untouched in the XML, so
 files round-trip without losing sound or layout settings.
+
+The viewer uses [alphaTab](https://alphatab.net) (MPL-2.0), loaded from the
+jsDelivr CDN, for rendering and playback.
 
 Not supported: Guitar Pro 3–5 (`.gp3/4/5`) and 7/8 (`.gp`) files, writing
 bends/slides/harmonics (they are preserved when present), expanding repeats.

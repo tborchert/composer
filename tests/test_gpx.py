@@ -181,3 +181,41 @@ def test_workspace_session(tmp_path):
         ws.build(out)  # never overwrites without force
     with pytest.raises(WorkspaceError):
         Workspace.create(EXAMPLE, ws.path)  # never clobbers a workspace
+
+
+# ----------------------------------------------------------------- viewer
+
+
+@needs_example
+def test_viewer_server(tmp_path):
+    import json
+    import threading
+    import urllib.error
+    import urllib.request
+    from http.server import ThreadingHTTPServer
+
+    from gpx_composer import Workspace, read_gpx
+    from gpx_composer.server import ScoreSource, _handler
+
+    ws = Workspace.create(EXAMPLE, tmp_path / "ws")
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), _handler(ScoreSource(ws.path)))
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{httpd.server_address[1]}"
+    get = lambda path: urllib.request.urlopen(base + path).read()  # noqa: E731
+    try:
+        assert b"alphaTab" in get("/")
+        state = json.loads(get("/api/state"))
+        assert state["kind"] == "workspace" and state["head"]["message"].startswith("Extract")
+        first = state["head"]["rev"]
+        assert len(Song(read_gpx(get("/score.gpx"))).tracks) == 6
+        with ws.edit("Remove shaker") as song:
+            song.remove_tracks(["Shaker"])
+        new_state = json.loads(get("/api/state"))
+        assert new_state["version"] != state["version"] and new_state["head"]["message"] == "Remove shaker"
+        assert len(Song(read_gpx(get("/score.gpx"))).tracks) == 5
+        assert len(Song(read_gpx(get(f"/score.gpx?rev={first}"))).tracks) == 6
+        with pytest.raises(urllib.error.HTTPError):
+            get("/score.gpx?rev=nope")
+        assert not list(tmp_path.glob("**/*.gpx")), "serving must not write .gpx files"
+    finally:
+        httpd.shutdown()

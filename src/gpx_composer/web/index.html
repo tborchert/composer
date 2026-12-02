@@ -1,0 +1,393 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>gpx-composer</title>
+<script src="https://cdn.jsdelivr.net/npm/@coderline/alphatab@1.9.0/dist/alphaTab.min.js"></script>
+<style>
+  :root {
+    --bg: #f4f3ef; --panel: #ffffff; --ink: #1d1d1f; --muted: #6b6b70; --line: #e2e0da;
+    --accent: #c2410c; --accent-soft: #fff1e8; --ok: #15803d; --warn: #b45309;
+    --sidebar: 280px; --bar: 64px;
+    font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); font-size: 14px; }
+  button, select, input { font: inherit; color: inherit; }
+  .app { display: grid; grid-template-columns: var(--sidebar) 1fr; grid-template-rows: auto 1fr var(--bar); height: 100vh; }
+
+  header { grid-column: 1 / -1; display: flex; align-items: center; gap: 16px; padding: 12px 20px;
+           background: var(--panel); border-bottom: 1px solid var(--line); min-height: 60px; }
+  .title { display: flex; flex-direction: column; min-width: 0; }
+  .title h1 { margin: 0; font-size: 17px; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .title .sub { color: var(--muted); font-size: 12.5px; }
+  .spacer { flex: 1; }
+  .step { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 8px; background: var(--bg);
+          font-size: 12.5px; max-width: 46ch; }
+  .step .msg { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .rev { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--muted); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); flex: none; }
+  .dot.off { background: #a1a1aa; } .dot.dirty { background: var(--warn); }
+  .banner { display: none; align-items: center; gap: 10px; padding: 6px 10px; border-radius: 8px;
+            background: var(--accent-soft); color: var(--accent); font-size: 12.5px; }
+  .banner.show { display: flex; }
+  .banner button { border: 1px solid currentColor; background: none; border-radius: 6px; padding: 2px 8px; cursor: pointer; color: inherit; }
+
+  aside { background: var(--panel); border-right: 1px solid var(--line); overflow: auto; padding: 14px 0 20px; }
+  aside h2 { margin: 6px 16px 8px; font-size: 11.5px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+  .tracks, .steps { list-style: none; margin: 0 0 18px; padding: 0; }
+  .track { display: flex; align-items: center; gap: 8px; padding: 6px 16px; }
+  .track:hover { background: var(--bg); }
+  .track label { flex: 1; display: flex; align-items: center; gap: 8px; cursor: pointer; min-width: 0; }
+  .track .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .track input { accent-color: var(--accent); }
+  .ms { border: 1px solid var(--line); background: var(--panel); border-radius: 5px; width: 24px; height: 22px;
+        font-size: 11px; font-weight: 650; cursor: pointer; color: var(--muted); padding: 0; }
+  .ms.on.mute { background: #3f3f46; border-color: #3f3f46; color: #fff; }
+  .ms.on.solo { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .steps li { padding: 7px 16px 7px 14px; border-left: 2px solid transparent; cursor: pointer; }
+  .steps li:hover { background: var(--bg); }
+  .steps li.viewing { border-left-color: var(--accent); background: var(--accent-soft); }
+  .steps .msg { display: block; line-height: 1.35; }
+  .steps .meta { display: flex; gap: 8px; font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+  .steps .current-tag { color: var(--ok); font-weight: 600; }
+  .empty { color: var(--muted); padding: 4px 16px; font-size: 12.5px; }
+
+  main { position: relative; overflow: auto; }
+  .sheet { margin: 20px auto; max-width: 1200px; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.08); border-radius: 4px; min-height: 300px; }
+  .layout-horizontal .sheet { max-width: none; margin: 20px; }
+  .overlay { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+             background: rgba(244,243,239,.75); font-weight: 550; color: var(--muted); z-index: 10; }
+  .overlay.hidden { display: none; }
+  .error { color: #b91c1c; max-width: 60ch; text-align: center; white-space: pre-wrap; }
+
+  footer { grid-column: 1 / -1; display: flex; align-items: center; gap: 14px; padding: 0 20px;
+           background: var(--panel); border-top: 1px solid var(--line); }
+  .play { width: 40px; height: 40px; border-radius: 50%; border: none; background: var(--accent); color: #fff;
+          cursor: pointer; display: grid; place-items: center; flex: none; }
+  .play:disabled, .icon:disabled { opacity: .4; cursor: default; }
+  .icon { width: 34px; height: 34px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel);
+          cursor: pointer; display: grid; place-items: center; flex: none; color: var(--ink); }
+  .icon.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+  .time { font-variant-numeric: tabular-nums; color: var(--muted); font-size: 12.5px; min-width: 92px; text-align: center; }
+  .seek { flex: 1; accent-color: var(--accent); min-width: 120px; }
+  .ctl { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12.5px; }
+  .ctl select { border: 1px solid var(--line); border-radius: 6px; background: var(--panel); padding: 4px 6px; }
+  svg { width: 18px; height: 18px; }
+
+  /* alphaTab playback cursor and selection */
+  .at-cursor-bar { background: rgba(194, 65, 12, 0.07); }
+  .at-cursor-beat { background: var(--accent); width: 3px; }
+  .at-selection div { background: rgba(194, 65, 12, 0.12); }
+  .at-highlight * { fill: var(--accent); stroke: var(--accent); }
+
+  .toast { position: fixed; right: 20px; bottom: calc(var(--bar) + 16px); background: var(--ink); color: #fff;
+           padding: 10px 14px; border-radius: 8px; font-size: 13px; opacity: 0; transform: translateY(6px);
+           transition: opacity .2s, transform .2s; pointer-events: none; max-width: 420px; }
+  .toast.show { opacity: 1; transform: none; }
+</style>
+</head>
+<body>
+<div class="app" id="app">
+  <header>
+    <div class="title">
+      <h1 id="title">Loading…</h1>
+      <div class="sub" id="subtitle"></div>
+    </div>
+    <div class="spacer"></div>
+    <div class="banner" id="banner">
+      <span id="bannerText"></span>
+      <button id="backToCurrent">Back to current</button>
+    </div>
+    <div class="step" id="stepBox" title="Current step of the session">
+      <span class="dot off" id="liveDot"></span>
+      <span class="rev" id="stepRev"></span>
+      <span class="msg" id="stepMsg">Connecting…</span>
+    </div>
+  </header>
+
+  <aside>
+    <h2>Tracks</h2>
+    <ul class="tracks" id="tracks"><li class="empty">—</li></ul>
+    <h2>Session history</h2>
+    <ul class="steps" id="steps"><li class="empty">—</li></ul>
+  </aside>
+
+  <main id="viewport">
+    <div class="overlay" id="overlay">Loading score…</div>
+    <div class="sheet"><div id="alphaTab"></div></div>
+  </main>
+
+  <footer>
+    <button class="play" id="play" title="Play / pause (space)" disabled>
+      <svg id="playIcon" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+    </button>
+    <button class="icon" id="stop" title="Stop" disabled>
+      <svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="1.5"/></svg>
+    </button>
+    <span class="time" id="time">0:00 / 0:00</span>
+    <input class="seek" id="seek" type="range" min="0" max="1" value="0" step="1" disabled>
+    <button class="icon" id="loop" title="Loop (select bars in the score to loop a range)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 2l4 4-4 4"/><path d="M3 11V9a3 3 0 0 1 3-3h15"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v2a3 3 0 0 1-3 3H3"/></svg>
+    </button>
+    <button class="icon" id="metronome" title="Metronome">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6l4 18H5z"/><path d="M12 15l5-8"/></svg>
+    </button>
+    <button class="icon" id="countIn" title="Count-in">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2 2"/><path d="M9 2h6"/></svg>
+    </button>
+    <label class="ctl">Speed
+      <select id="speed">
+        <option value="0.5">50%</option><option value="0.75">75%</option><option value="0.9">90%</option>
+        <option value="1" selected>100%</option><option value="1.1">110%</option><option value="1.25">125%</option>
+      </select>
+    </label>
+    <label class="ctl">View
+      <select id="profile">
+        <option value="Default" selected>Auto</option><option value="ScoreTab">Score + tab</option>
+        <option value="Tab">Tab</option><option value="Score">Score</option>
+      </select>
+    </label>
+    <label class="ctl">Layout
+      <select id="layout"><option value="Page" selected>Page</option><option value="Horizontal">Horizontal</option></select>
+    </label>
+    <label class="ctl">Zoom
+      <select id="zoom">
+        <option value="0.75">75%</option><option value="0.9">90%</option><option value="1" selected>100%</option>
+        <option value="1.25">125%</option><option value="1.5">150%</option>
+      </select>
+    </label>
+  </footer>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+(() => {
+  const CDN = "https://cdn.jsdelivr.net/npm/@coderline/alphatab@1.9.0/dist/";
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  const fmt = (ms) => { const s = Math.max(0, Math.floor(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
+
+  // ------------------------------------------------------------ state
+  let state = null;          // last /api/state
+  let loadedVersion = null;  // version of the score currently shown (current mode)
+  let viewingRev = null;     // null = live current state; otherwise a recorded step
+  let pendingReload = false; // a newer version arrived while playing
+  let playing = false;
+  let endTime = 0;
+  let shownNames = null;     // track names rendered (null until the first score loads: first track only)
+  const muted = new Set();
+  const soloed = new Set();
+
+  // ------------------------------------------------------------ alphaTab
+  const settings = {
+    core: { fontDirectory: CDN + "font/", includeNoteBounds: false },
+    display: { layoutMode: alphaTab.LayoutMode.Page, staveProfile: alphaTab.StaveProfile.Default, scale: 1 },
+    player: { enablePlayer: true, enableCursor: true, enableUserInteraction: true,
+              soundFont: CDN + "soundfont/sonivox.sf2", scrollElement: $("viewport") },
+  };
+  if (alphaTab.PlayerMode) settings.player.playerMode = alphaTab.PlayerMode.EnabledAutomatic;
+  const api = new alphaTab.AlphaTabApi($("alphaTab"), settings);
+
+  const overlay = (text, isError = false) => {
+    const el = $("overlay");
+    if (text == null) { el.classList.add("hidden"); return; }
+    el.classList.remove("hidden");
+    el.innerHTML = isError ? `<div class="error">${esc(text)}</div>` : esc(text);
+  };
+
+  api.error.on((e) => overlay("Could not show the score:\n" + (e && (e.message || e)), true));
+  api.renderStarted.on(() => { if (!$("overlay").querySelector(".error")) overlay("Rendering…"); });
+  api.renderFinished.on(() => overlay(null));
+  api.soundFontLoad.on((e) => { if (e.total) $("time").textContent = `sound ${Math.round(100 * e.loaded / e.total)}%`; });
+  api.playerReady.on(() => { $("play").disabled = false; $("stop").disabled = false; $("seek").disabled = false; $("time").textContent = `0:00 / ${fmt(endTime)}`; });
+  api.playerStateChanged.on((e) => {
+    playing = e.state === 1;
+    $("playIcon").innerHTML = playing ? '<path d="M7 5h4v14H7zM13 5h4v14h-4z"/>' : '<path d="M8 5v14l11-7z"/>';
+    if (!playing && pendingReload) { pendingReload = false; loadScore(); }
+  });
+  api.playerPositionChanged.on((e) => {
+    endTime = e.endTime;
+    $("time").textContent = `${fmt(e.currentTime)} / ${fmt(e.endTime)}`;
+    const seek = $("seek");
+    seek.max = String(Math.max(1, Math.floor(e.endTime)));
+    if (!seek.matches(":active")) seek.value = String(Math.floor(e.currentTime));
+  });
+
+  api.scoreLoaded.on((score) => {
+    $("title").textContent = score.title || state?.name || "Untitled";
+    $("subtitle").textContent = [score.artist, `${score.masterBars.length} bars`, `${score.tracks.length} tracks`].filter(Boolean).join(" · ");
+    document.title = `${score.title || "Score"} — gpx-composer`;
+    renderTrackList(score);
+    applyMix(score);
+  });
+
+  function visibleTracks(score) {
+    const shown = shownNames ? score.tracks.filter((t) => shownNames.has(t.name)) : [];
+    return shown.length ? shown : score.tracks.slice(0, 1);
+  }
+  const isShown = (t) => api.tracks.some((x) => x.index === t.index);
+
+  function renderTrackList(score) {
+    const ul = $("tracks");
+    ul.innerHTML = "";
+    score.tracks.forEach((t) => {
+      const li = document.createElement("li");
+      li.className = "track";
+      li.innerHTML = `<label title="Show in the score"><input type="checkbox" ${isShown(t) ? "checked" : ""}>
+        <span class="name">${esc(t.name)}</span></label>
+        <button class="ms mute ${muted.has(t.name) ? "on" : ""}" title="Mute">M</button>
+        <button class="ms solo ${soloed.has(t.name) ? "on" : ""}" title="Solo">S</button>`;
+      li.querySelector("input").addEventListener("change", (ev) => {
+        if (!shownNames) shownNames = new Set(api.tracks.map((x) => x.name));
+        ev.target.checked ? shownNames.add(t.name) : shownNames.delete(t.name);
+        const shown = visibleTracks(api.score);
+        api.renderTracks(shown);
+        ul.querySelectorAll("input").forEach((box, k) => { box.checked = shown.some((x) => x.index === k); });
+      });
+      li.querySelector(".mute").addEventListener("click", (ev) => {
+        const on = !muted.has(t.name); on ? muted.add(t.name) : muted.delete(t.name);
+        ev.currentTarget.classList.toggle("on", on); api.changeTrackMute([t], on);
+      });
+      li.querySelector(".solo").addEventListener("click", (ev) => {
+        const on = !soloed.has(t.name); on ? soloed.add(t.name) : soloed.delete(t.name);
+        ev.currentTarget.classList.toggle("on", on); api.changeTrackSolo([t], on);
+      });
+      ul.appendChild(li);
+    });
+  }
+
+  function applyMix(score) {
+    const m = score.tracks.filter((t) => muted.has(t.name));
+    const s = score.tracks.filter((t) => soloed.has(t.name));
+    if (m.length) api.changeTrackMute(m, true);
+    if (s.length) api.changeTrackSolo(s, true);
+  }
+
+  // ------------------------------------------------------------ loading
+  async function loadScore() {
+    const url = viewingRev ? `/score.gpx?rev=${encodeURIComponent(viewingRev)}` : "/score.gpx";
+    overlay(viewingRev ? `Loading step ${viewingRev}…` : "Loading score…");
+    try {
+      const res = await fetch(url, { cache: "no-store" });
+      if (!res.ok) throw new Error(await res.text());
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      if (!viewingRev) loadedVersion = state?.version ?? null;
+      // keep the track selection (by name) across reloads
+      const prev = api.score ? visibleTracks(api.score).map((t) => t.index) : [0];
+      const once = (score) => {
+        api.scoreLoaded.off(once);
+        const want = visibleTracks(score).map((t) => t.index);
+        if (want.join() !== prev.join()) api.renderTracks(visibleTracks(score));
+        renderTrackList(score);
+      };
+      api.scoreLoaded.on(once);
+      api.load(bytes, prev);
+    } catch (err) {
+      overlay("Could not load the score:\n" + err.message, true);
+    }
+  }
+
+  let stepsKey = null;
+  function renderSteps() {
+    const key = JSON.stringify([state && state.steps, state && state.dirty, viewingRev]);
+    if (key === stepsKey) return;  // don't rebuild under the user's mouse on every poll
+    stepsKey = key;
+    const ul = $("steps");
+    if (!state || state.kind !== "workspace") {
+      ul.innerHTML = `<li class="empty">Serving a .gpx file — run <code>gpx extract</code> to get a session with history.</li>`;
+      return;
+    }
+    ul.innerHTML = "";
+    state.steps.forEach((s, i) => {
+      const li = document.createElement("li");
+      const isViewing = viewingRev ? viewingRev === s.rev : i === 0;
+      if (isViewing) li.classList.add("viewing");
+      li.innerHTML = `<span class="msg">${esc(s.message)}</span>
+        <span class="meta"><span class="rev">${esc(s.rev)}</span><span>${esc(s.date.slice(5, 16))}</span>
+        ${i === 0 ? '<span class="current-tag">current</span>' : ""}</span>`;
+      if (s.details) li.title = s.details;
+      li.addEventListener("click", () => {
+        const target = i === 0 && !state.dirty ? null : s.rev;
+        if (target === viewingRev) return;
+        viewingRev = target;
+        updateHeader(); renderSteps(); loadScore();
+      });
+      ul.appendChild(li);
+    });
+  }
+
+  function updateHeader() {
+    const dot = $("liveDot");
+    if (!state) { dot.className = "dot off"; $("stepMsg").textContent = "Disconnected — is `gpx serve` running?"; $("stepRev").textContent = ""; return; }
+    if (state.kind === "workspace") {
+      dot.className = "dot" + (state.dirty ? " dirty" : "");
+      $("stepRev").textContent = state.head?.rev ?? "";
+      $("stepMsg").textContent = state.dirty ? "Uncommitted changes" : (state.head?.message ?? "");
+      $("stepBox").title = `Session ${state.path} — live: updates when a step is recorded`;
+    } else {
+      dot.className = "dot";
+      $("stepRev").textContent = "";
+      $("stepMsg").textContent = state.name;
+    }
+    const banner = $("banner");
+    if (viewingRev) {
+      const step = state.steps.find((s) => s.rev === viewingRev);
+      $("bannerText").textContent = `Viewing step ${viewingRev}${step ? ": " + step.message : ""}`;
+      banner.classList.add("show");
+    } else banner.classList.remove("show");
+  }
+
+  function toast(text) {
+    const t = $("toast"); t.textContent = text; t.classList.add("show");
+    clearTimeout(toast.timer); toast.timer = setTimeout(() => t.classList.remove("show"), 3500);
+  }
+
+  async function poll() {
+    try {
+      const res = await fetch("/api/state", { cache: "no-store" });
+      if (!res.ok) throw new Error(await res.text());
+      const fresh = await res.json();
+      const changed = state && fresh.version !== state.version;
+      state = fresh;
+      updateHeader(); renderSteps();
+      if (loadedVersion === null && !viewingRev) { loadScore(); return; }
+      if (changed && !viewingRev && fresh.version !== loadedVersion) {
+        const what = fresh.kind === "workspace" ? (fresh.dirty ? "uncommitted changes" : `step ${fresh.head.rev}: ${fresh.head.message}`) : "file changed";
+        if (playing) { pendingReload = true; toast(`Updated (${what}) — reloads when playback stops`); }
+        else { toast(`Updated — ${what}`); loadScore(); }
+      }
+    } catch (err) {
+      state = null; updateHeader();
+    } finally {
+      setTimeout(poll, 2000);
+    }
+  }
+
+  // ------------------------------------------------------------ controls
+  $("play").addEventListener("click", () => api.playPause());
+  $("stop").addEventListener("click", () => api.stop());
+  $("seek").addEventListener("input", (e) => { api.timePosition = Number(e.target.value); });
+  $("backToCurrent").addEventListener("click", () => { viewingRev = null; updateHeader(); renderSteps(); loadScore(); });
+  const toggle = (id, fn) => $(id).addEventListener("click", (e) => { const on = !e.currentTarget.classList.contains("on"); e.currentTarget.classList.toggle("on", on); fn(on); });
+  toggle("loop", (on) => { api.isLooping = on; });
+  toggle("metronome", (on) => { api.metronomeVolume = on ? 1 : 0; });
+  toggle("countIn", (on) => { api.countInVolume = on ? 1 : 0; });
+  $("speed").addEventListener("change", (e) => { api.playbackSpeed = Number(e.target.value); });
+  $("profile").addEventListener("change", (e) => { api.settings.display.staveProfile = alphaTab.StaveProfile[e.target.value]; api.updateSettings(); api.render(); });
+  $("layout").addEventListener("change", (e) => {
+    api.settings.display.layoutMode = alphaTab.LayoutMode[e.target.value];
+    $("app").classList.toggle("layout-horizontal", e.target.value === "Horizontal");
+    api.updateSettings(); api.render();
+  });
+  $("zoom").addEventListener("change", (e) => { api.settings.display.scale = Number(e.target.value); api.updateSettings(); api.render(); });
+  document.addEventListener("keydown", (e) => {
+    if (e.code === "Space" && !["INPUT", "SELECT", "BUTTON"].includes(document.activeElement.tagName)) { e.preventDefault(); api.playPause(); }
+  });
+
+  poll();
+})();
+</script>
+</body>
+</html>
