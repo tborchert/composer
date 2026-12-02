@@ -31,7 +31,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Iterator
 
-from .container import read_gpx, write_gpx
+from .container import read_gpx
 from .song import Song
 
 CONTAINER = "container"
@@ -261,8 +261,5 @@ class Workspace:
             raise WorkspaceError(f"{out} exists; choose another name or pass force=True / --force")
         if not self.is_clean():
             raise WorkspaceError(f"{self.path} has uncommitted changes; commit or revert them first")
-        song = self.song()
         out.parent.mkdir(parents=True, exist_ok=True)
-        files = dict(song.files)
-        out.write_bytes(write_gpx(files))
-        return out
+        return self.song().save(out)  # save() normalises ids for Guitar Pro

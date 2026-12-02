@@ -1382,8 +1382,41 @@ class Song:
 
     # ---------------------------------------------------------- compaction
 
+    def _unshare_bars_and_voices(self) -> None:
+        """Give every bar slot its own Bar and every Bar its own Voices.
+
+        Guitar Pro shares Beats, Notes and Rhythms between bars, but never Bars
+        or Voices; readers such as alphaTab attach a Bar/Voice object to one
+        place only and break if an id is used twice. Edits here may share them
+        (copy_bars, repeated sections in rearrange_bars, duplicate_track), so
+        they are split again before writing.
+        """
+        used_bars: set[str] = set()
+        used_voices: set[str] = set()
+        for mb in self.master_bars:
+            node = mb.find("Bars")
+            slots = node.text.split()
+            for k, bid in enumerate(slots):
+                if bid not in self._els["Bar"]:
+                    continue
+                if bid in used_bars:
+                    bid = slots[k] = self._add("Bar", copy.deepcopy(self._els["Bar"][bid]))
+                used_bars.add(bid)
+                vnode = self._els["Bar"][bid].find("Voices")
+                voices = _ids(vnode.text)
+                for j, vid in enumerate(voices):
+                    if vid == "-1" or vid not in self._els["Voice"]:
+                        continue
+                    if vid in used_voices:
+                        vid = voices[j] = self._add("Voice", copy.deepcopy(self._els["Voice"][vid]))
+                    used_voices.add(vid)
+                vnode.text = " ".join(voices)
+            node.text = " ".join(slots)
+
     def _compact(self) -> None:
-        """Drop unreachable elements and renumber ids densely (as GP writes them)."""
+        """Make ids valid for Guitar Pro (no shared Bars/Voices), drop
+        unreachable elements and renumber ids densely (as GP writes them)."""
+        self._unshare_bars_and_voices()
         order: dict[str, dict[str, str]] = {k: {} for k in _KINDS}
 
         def visit(kind: str, old: str) -> str:

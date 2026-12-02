@@ -26,6 +26,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from .container import write_gpx
+from .song import Song
 from .workspace import Workspace, WorkspaceError, is_workspace
 
 
@@ -73,7 +74,11 @@ class ScoreSource:
                 if self.workspace is None:
                     self._cache[key] = self.path.read_bytes()
                 else:
-                    self._cache[key] = write_gpx(self.workspace.container_files(rev))
+                    # normalise through Song so states written before a fix still load
+                    song = Song(self.workspace.container_files(rev))
+                    song._compact()
+                    files = dict(song.files, **{"score.gpif": song._xml_bytes()})
+                    self._cache[key] = write_gpx(files)
                 while len(self._cache) > 20:
                     self._cache.pop(next(iter(self._cache)))
             return self._cache[key]

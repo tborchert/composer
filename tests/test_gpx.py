@@ -94,6 +94,25 @@ def test_save_roundtrip_keeps_music(song, tmp_path):
 
 
 @needs_example
+def test_saved_bars_and_voices_are_never_shared(song, tmp_path):
+    """Guitar Pro (and alphaTab) need one Bar per staff slot and one Voice per
+    bar; copy_bars and repeated sections must not share them."""
+    from lxml import etree
+
+    song.copy_bars("17-20", dst_bar=21, track="Bass")
+    song.rearrange_bars("1-24,17-24")
+    before = song.to_dict()
+    out = song.save(tmp_path / "out.gpx")
+    again = Song.load(out)
+    assert again.to_dict() == before
+    root = etree.fromstring(again.files["score.gpif"])
+    bar_ids = [b for mb in root.iter("MasterBar") for b in mb.findtext("Bars").split()]
+    assert len(bar_ids) == len(set(bar_ids))
+    voice_ids = [v for bar in root.find("Bars") for v in bar.findtext("Voices").split() if v != "-1"]
+    assert len(voice_ids) == len(set(voice_ids))
+
+
+@needs_example
 def test_arrangement(song, tmp_path):
     song.select_tracks(["Steel", "Bass", "Drum"])
     song.rearrange_bars(song.section_bars(1, 6))  # intro + a chorus at 90 bpm
